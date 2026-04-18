@@ -1,16 +1,28 @@
-import os
-import sys
+import argparse
 import logging
-import numpy as np
-import torch
-import gradio as gr
-from typing import Optional, Tuple
-from funasr import AutoModel
+import os
+import platform
+import re
+import sys
+import tempfile
+import time
 from pathlib import Path
+from typing import Optional
+
+import gradio as gr
+import numpy as np
+import soundfile as sf
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+SRC_DIR = PROJECT_ROOT / "src"
+if SRC_DIR.exists() and str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from voxcpm.presets import COOKBOOK_GUIDE_HTML, VOICE_PERSONA_PRESETS, VOICE_TAG_PRESETS
+from voxcpm.runtime import DEFAULT_MODELSCOPE_MODEL_ID, DEFAULT_PYTORCH_MODEL_ID, EngineConfig, GenerationRequest, VoxCPMEngine
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
-import voxcpm
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -19,490 +31,801 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ---------- Inline i18n (en + zh-CN only) ----------
+APP_TITLE = "VoxCPM2 Mac MPS Edition"
 
-_USAGE_INSTRUCTIONS_EN = (
-    "**VoxCPM2 — Three Modes of Speech Generation:**\n\n"
-    "🎨 **Voice Design** — Create a brand-new voice  \n"
-    "No reference audio required. Describe the desired voice characteristics "
-    "(gender, age, tone, emotion, pace …) in **Control Instruction**, and VoxCPM2 "
-    "will craft a unique voice from your description alone.\n\n"
-    "🎛️ **Controllable Cloning** — Clone a voice with optional style guidance  \n"
-    "Upload a reference audio clip, then use **Control Instruction** to steer "
-    "emotion, speaking pace, and overall style while preserving the original timbre.\n\n"
-    "🎙️ **Ultimate Cloning** — Reproduce every vocal nuance through audio continuation  \n"
-    "Turn on **Ultimate Cloning Mode** and provide (or auto-transcribe) the reference audio's transcript. "
-    "The model treats the reference clip as a spoken prefix and seamlessly **continues** from it, faithfully preserving every vocal detail."
-    "Note: This mode will disable Control Instruction."
-)
 
-_EXAMPLES_FOOTER_EN = (
-    "---\n"
-    "**💡 Voice Description Examples:**  \n"
-    "Try the following Control Instructions to explore different voices:  \n\n"
-    "**Example 1 — Gentle & Melancholic Girl**  \n"
-    '`Control Instruction`: *"A young girl with a soft, sweet voice. '
-    'Speaks slowly with a melancholic, slightly tsundere tone."*  \n'
-    '`Target Text`: *"I never asked you to stay… It\'s not like I care or anything. '
-    'But… why does it still hurt so much now that you\'re gone?"*  \n\n'
-    "**Example 2 — Laid-Back Surfer Dude**  \n"
-    '`Control Instruction`: *"Relaxed young male voice, slightly nasal, '
-    'lazy drawl, very casual and chill."*  \n'
-    '`Target Text`: *"Dude, did you see that set? The waves out there are totally gnarly today. '
-    "Just catching barrels all morning — it's like, totally righteous, you know what I mean?\"*"
-)
+def _is_apple_silicon() -> bool:
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
 
-_USAGE_INSTRUCTIONS_ZH = (
-    "**VoxCPM2 — 三种语音生成方式：**\n\n"
-    "🎨 **声音设计（Voice Design）**  \n"
-    "无需参考音频。在 **Control Instruction** 中描述目标音色特征"
-    "（性别、年龄、语气、情绪、语速等），VoxCPM2 即可为你从零创造独一无二的声音。\n\n"
-    "🎛️ **可控克隆（Controllable Cloning）**  \n"
-    "上传参考音频，同时可选地使用 **Control Instruction** 来指定情绪、语速、风格等表达方式，"
-    "在保留原始音色的基础上灵活控制说话风格。\n\n"
-    "🎙️ **极致克隆（Ultimate Cloning）**  \n"
-    "开启 **极致克隆模式** 并提供参考音频的文字内容（可自动识别）。"
-    "模型会将参考音频视为已说出的前文，以**音频续写**的方式完整还原参考音频中的所有声音细节。"
-    "注意：该模式与可控克隆模式互斥，将禁用Control Instruction。\n\n"
-)
 
-_EXAMPLES_FOOTER_ZH = (
-    "---\n"
-    "**💡 声音描述示例（中英文均可）：**  \n\n"
-    "**示例 1 — 深宫太后**  \n"
-    '`Control Instruction`: *"中老年女性，声音低沉阴冷，语速缓慢而有力，'
-    '字字深思熟虑，带有深不可测的城府与威慑感。"*  \n'
-    '`Target Text`: *"哀家在这深宫待了四十年，什么风浪没见过？你以为瞒得过哀家？"*  \n\n'
-    "**示例 2 — 暴躁驾校教练**  \n"
-    '`Control Instruction`: *"暴躁的中年男声，语速快，充满无奈和愤怒"*  \n'
-    '`Target Text`: *"踩离合！踩刹车啊！你往哪儿开呢？前面是树你看不见吗？'
-    '我教了你八百遍了，打死方向盘！你是不是想把车给我开到沟里去？"*  \n\n'
-    "---\n"
-    "**🗣️ 方言生成指南：**  \n"
-    "要生成地道的方言语音，请在 **Target Text** 中直接使用方言词汇和句式，"
-    "并在 **Control Instruction** 中描述方言特征。  \n\n"
-    "**示例 — 广东话**  \n"
-    '`Control Instruction`: *"粤语，中年男性，语气平淡"*  \n'
-    '✅ 正确（粤语表达）：*"伙計，唔該一個A餐，凍奶茶少甜！"*  \n'
-    '❌ 错误（普通话原文）：*"伙计，麻烦来一个A餐，冻奶茶少甜！"*  \n\n'
-    "**示例 — 河南话**  \n"
-    '`Control Instruction`: *"河南话，接地气的大叔"*  \n'
-    '✅ 正确（河南话表达）：*"恁这是弄啥嘞？晌午吃啥饭？"*  \n'
-    '❌ 错误（普通话原文）：*"你这是在干什么呢？中午吃什么饭？"*  \n\n'
-    "🤖 **小技巧：** 不知道方言怎么写？可以用豆包、DeepSeek、Kimi 等 AI 助手"
-    "将普通话翻译为方言文本，再粘贴到 Target Text 中即可。  \n\n"
-)
+def _default_model_id() -> str:
+    local_model_dir = Path(__file__).resolve().parent / "models" / "VoxCPM2"
+    if (local_model_dir / "config.json").exists():
+        return str(local_model_dir)
+    return DEFAULT_PYTORCH_MODEL_ID
 
-_I18N_TRANSLATIONS = {
-    "en": {
-        "reference_audio_label": "🎤 Reference Audio (optional — upload for cloning)",
-        "show_prompt_text_label": "🎙️ Ultimate Cloning Mode (transcript-guided cloning)",
-        "show_prompt_text_info": "Auto-transcribes reference audio for every vocal nuance reproduced. Control Instruction will be disabled when active.",
-        "prompt_text_label": "Transcript of Reference Audio (auto-filled via ASR, editable)",
-        "prompt_text_placeholder": "The transcript of your reference audio will appear here …",
-        "control_label": "🎛️ Control Instruction (optional — supports Chinese & English)",
-        "control_placeholder": "e.g. A warm young woman / 年轻女性，温柔甜美 / Excited and fast-paced",
-        "target_text_label": "✍️ Target Text — the content to speak",
-        "generate_btn": "🔊 Generate Speech",
-        "generated_audio_label": "Generated Audio",
-        "advanced_settings_title": "⚙️ Advanced Settings",
-        "ref_denoise_label": "Reference audio enhancement",
-        "ref_denoise_info": "Apply ZipEnhancer denoising to the reference audio before cloning",
-        "normalize_label": "Text normalization",
-        "normalize_info": "Normalize numbers, dates, and abbreviations via wetext",
-        "cfg_label": "CFG (guidance scale)",
-        "cfg_info": "Higher → closer to the prompt / reference; lower → more creative variation",
-        "dit_steps_label": "LocDiT flow-matching steps",
-        "dit_steps_info": "LocDiT flow-matching steps — more steps → maybe better audio quality, but slower",
-        "usage_instructions": _USAGE_INSTRUCTIONS_EN,
-        "examples_footer": _EXAMPLES_FOOTER_EN,
-    },
-    "zh-CN": {
-        "reference_audio_label": "🎤 参考音频（可选 — 上传后用于克隆）",
-        "show_prompt_text_label": "🎙️ 极致克隆模式（基于文本引导的极致克隆）",
-        "show_prompt_text_info": "自动识别参考音频文本，完整还原音色、节奏、情感等全部声音细节。开启后 Control Instruction 将暂时禁用",
-        "prompt_text_label": "参考音频内容文本（ASR 自动填充，可手动编辑）",
-        "prompt_text_placeholder": "参考音频的文字内容将自动识别并显示在此处 …",
-        "control_label": "🎛️ Control Instruction（可选 — 支持中英文描述）",
-        "control_placeholder": "如：年轻女性，温柔甜美 / A warm young woman / 暴躁老哥，语速飞快",
-        "target_text_label": "✍️ Target Text — 要合成的目标文本",
-        "generate_btn": "🔊 开始生成",
-        "generated_audio_label": "生成结果",
-        "advanced_settings_title": "⚙️ 高级设置",
-        "ref_denoise_label": "参考音频降噪增强",
-        "ref_denoise_info": "克隆前使用 ZipEnhancer 对参考音频进行降噪处理",
-        "normalize_label": "文本规范化",
-        "normalize_info": "自动规范化数字、日期及缩写（基于 wetext）",
-        "cfg_label": "CFG（引导强度）",
-        "cfg_info": "数值越高 → 越贴合提示/参考音色；数值越低 → 生成风格更自由",
-        "dit_steps_label": "LocDiT 流匹配迭代步数",
-        "dit_steps_info": "LocDiT 流匹配生成迭代步数 — 步数越多 → 可能生成更好的音频质量，但速度变慢",
-        "usage_instructions": _USAGE_INSTRUCTIONS_ZH,
-        "examples_footer": _EXAMPLES_FOOTER_ZH,
-    },
-    "zh-Hans": None,  # alias, filled below
-    "zh": None,       # alias, filled below
-}
-_I18N_TRANSLATIONS["zh-Hans"] = _I18N_TRANSLATIONS["zh-CN"]
-_I18N_TRANSLATIONS["zh"] = _I18N_TRANSLATIONS["zh-CN"]
 
-for _d in _I18N_TRANSLATIONS.values():
-    if _d is not None:
-        for _k, _v in _I18N_TRANSLATIONS["en"].items():
-            _d.setdefault(_k, _v)
-
-I18N = gr.I18n(**_I18N_TRANSLATIONS)
-
-DEFAULT_TARGET_TEXT = (
-    "VoxCPM2 is a creative multilingual TTS model from ModelBest, "
-    "designed to generate highly realistic speech."
-)
-
-_CUSTOM_CSS = """
-.logo-container {
-    text-align: center;
-    margin: 0.5rem 0 1rem 0;
-}
-.logo-container img {
-    height: 80px;
-    width: auto;
-    max-width: 200px;
-    display: inline-block;
+APP_CSS = """
+:root {
+    --bg: #f6f7fb;
+    --surface: rgba(255, 255, 255, 0.92);
+    --surface-strong: rgba(255, 255, 255, 0.98);
+    --line: rgba(15, 23, 42, 0.08);
+    --text: #0f172a;
+    --muted: #5b6475;
+    --primary: #111827;
+    --primary-soft: #eef2ff;
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --success: #0f766e;
 }
 
-/* Toggle switch style */
-.switch-toggle {
-    padding: 8px 12px;
-    border-radius: 8px;
-    background: var(--block-background-fill);
+body, .gradio-container {
+    background:
+        radial-gradient(circle at 20% 0%, rgba(59, 130, 246, 0.08), transparent 26%),
+        radial-gradient(circle at 100% 0%, rgba(15, 23, 42, 0.05), transparent 18%),
+        linear-gradient(180deg, #fbfcfe 0%, #f4f6fb 100%);
+    color: var(--text);
 }
-.switch-toggle input[type="checkbox"] {
-    appearance: none;
-    -webkit-appearance: none;
-    width: 44px;
-    height: 24px;
-    background: #ccc;
-    border-radius: 12px;
+
+.app-shell {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding-bottom: 40px;
+}
+
+.hero {
+    padding: 30px 32px;
+    border-radius: 28px;
+    background:
+        linear-gradient(140deg, rgba(255, 255, 255, 0.94), rgba(248, 250, 252, 0.98)),
+        linear-gradient(135deg, #111827, #1f2937);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    box-shadow: 0 24px 70px rgba(15, 23, 42, 0.10);
     position: relative;
-    cursor: pointer;
-    transition: background 0.3s ease;
-    flex-shrink: 0;
+    overflow: hidden;
 }
-.switch-toggle input[type="checkbox"]::after {
+
+.hero::after {
     content: "";
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 20px;
-    height: 20px;
+    inset: -20% -10% auto auto;
+    width: 280px;
+    height: 280px;
+    background: radial-gradient(circle, rgba(37, 99, 235, 0.16), transparent 65%);
+}
+
+.hero h1 {
+    margin: 0;
+    font-size: 2.5rem;
+    letter-spacing: -0.05em;
+    color: #0f172a;
+}
+
+.status-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.status-card {
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--line);
+    padding: 14px 16px;
+}
+
+.status-label {
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #6b7280;
+}
+
+.status-value {
+    margin-top: 6px;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #111827;
+}
+
+.panel {
+    border-radius: 26px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.06);
+    backdrop-filter: blur(14px);
+}
+
+.panel-title {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: #111827;
+}
+
+.mode-hint {
+    color: var(--muted);
+    line-height: 1.65;
+    font-size: 0.95rem;
+}
+
+.tag-cloud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 4px;
+}
+
+.tag-chip {
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 999px;
     background: white;
-    border-radius: 50%;
-    transition: transform 0.3s ease;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    color: #111827;
+    padding: 8px 12px;
+    font-size: 0.92rem;
+    cursor: pointer;
+    transition: all 0.18s ease;
 }
-.switch-toggle input[type="checkbox"]:checked {
-    background: var(--color-accent);
+
+.tag-chip:hover {
+    border-color: rgba(37, 99, 235, 0.3);
+    background: rgba(37, 99, 235, 0.06);
+    transform: translateY(-1px);
 }
-.switch-toggle input[type="checkbox"]:checked::after {
-    transform: translateX(20px);
+
+.tag-chip code {
+    background: transparent;
+    font-size: 0.88rem;
+    color: #2563eb;
+}
+
+.tips {
+    color: var(--muted);
+    line-height: 1.75;
+    font-size: 0.95rem;
+}
+
+#generate-btn {
+    background: linear-gradient(135deg, #111827, #1f2937);
+    border: none;
+}
+
+#generate-btn:hover {
+    filter: brightness(1.03);
+}
+
+@media (max-width: 960px) {
+    .status-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 640px) {
+    .hero {
+        padding: 22px 20px;
+    }
+
+    .hero h1 {
+        font-size: 2rem;
+    }
+
+    .status-bar {
+        grid-template-columns: 1fr;
+    }
 }
 """
 
-_APP_THEME = gr.themes.Soft(
+
+APP_THEME = gr.themes.Base(
     primary_hue="blue",
-    secondary_hue="gray",
+    secondary_hue="slate",
     neutral_hue="slate",
-    font=[gr.themes.GoogleFont("Inter"), "Arial", "sans-serif"],
+    font=[gr.themes.GoogleFont("Instrument Sans"), gr.themes.GoogleFont("Noto Sans SC"), "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("IBM Plex Mono"), "monospace"],
 )
 
 
-# ---------- Model ----------
+APP_HEAD = """
+<script>
+(() => {
+  const state = { active: null };
 
-class VoxCPMDemo:
-    def __init__(self, model_id: str = "openbmb/VoxCPM2") -> None:
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        logger.info(f"Running on device: {self.device}")
+  function isEditable(el) {
+    return !!el && (
+      el.tagName === "TEXTAREA" ||
+      (el.tagName === "INPUT" && ["text", "search"].includes(el.type))
+    );
+  }
 
-        self.asr_model_id = "iic/SenseVoiceSmall"
-        self.asr_model: Optional[AutoModel] = AutoModel(
-            model=self.asr_model_id,
-            disable_update=True,
-            log_level="DEBUG",
-            device="cuda:0" if self.device == "cuda" else "cpu",
+  function rememberActive(el) {
+    if (!isEditable(el)) return;
+    const wrapper = el.closest("#target-textbox, #control-textbox");
+    if (wrapper) state.active = el;
+  }
+
+  function insertAtCursor(target, text) {
+    if (!target) return false;
+    const start = typeof target.selectionStart === "number" ? target.selectionStart : target.value.length;
+    const end = typeof target.selectionEnd === "number" ? target.selectionEnd : target.value.length;
+    const before = target.value.slice(0, start);
+    const after = target.value.slice(end);
+    target.value = before + text + after;
+    const nextPos = start + text.length;
+    target.focus();
+    target.setSelectionRange(nextPos, nextPos);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+
+  document.addEventListener("focusin", (event) => rememberActive(event.target));
+  document.addEventListener("click", (event) => rememberActive(event.target));
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest(".tag-chip");
+    if (!button) return;
+    event.preventDefault();
+
+    let target = state.active;
+    if (!isEditable(target)) {
+      target = document.querySelector("#target-textbox textarea, #target-textbox input");
+    }
+    const value = button.dataset.value || "";
+    const insertion = (target && target.value && !/\\s$/.test(target.value) ? " " : "") + value;
+    insertAtCursor(target, insertion);
+  });
+})();
+</script>
+"""
+
+
+def render_tag_cloud() -> str:
+    chips = []
+    for tag in VOICE_TAG_PRESETS:
+        chips.append(
+            f'<button class="tag-chip" data-value="{tag["value"]}" type="button">{tag["label"]} <code>{tag["value"]}</code></button>'
         )
-
-        self.voxcpm_model: Optional[voxcpm.VoxCPM] = None
-        self._model_id = model_id
-
-    def get_or_load_voxcpm(self) -> voxcpm.VoxCPM:
-        if self.voxcpm_model is not None:
-            return self.voxcpm_model
-        logger.info(f"Loading model: {self._model_id}")
-        self.voxcpm_model = voxcpm.VoxCPM.from_pretrained(self._model_id, optimize=True)
-        logger.info("Model loaded successfully.")
-        return self.voxcpm_model
-
-    def prompt_wav_recognition(self, prompt_wav: Optional[str]) -> str:
-        if prompt_wav is None:
-            return ""
-        res = self.asr_model.generate(input=prompt_wav, language="auto", use_itn=True)
-        return res[0]["text"].split("|>")[-1]
-
-    def _build_generate_kwargs(
-        self,
-        *,
-        final_text: str,
-        audio_path: Optional[str],
-        prompt_text_clean: Optional[str],
-        cfg_value_input: float,
-        do_normalize: bool,
-        denoise: bool,
-        inference_timesteps: int = 10,
-    ) -> dict:
-        generate_kwargs = dict(
-            text=final_text,
-            reference_wav_path=audio_path,
-            cfg_value=float(cfg_value_input),
-            inference_timesteps=inference_timesteps,
-            normalize=do_normalize,
-            denoise=denoise,
-        )
-        if prompt_text_clean and audio_path:
-            generate_kwargs["prompt_wav_path"] = audio_path
-            generate_kwargs["prompt_text"] = prompt_text_clean
-        return generate_kwargs
-
-    def generate_tts_audio(
-        self,
-        text_input: str,
-        control_instruction: str = "",
-        reference_wav_path_input: Optional[str] = None,
-        prompt_text: str = "",
-        cfg_value_input: float = 2.0,
-        do_normalize: bool = True,
-        denoise: bool = True,
-        inference_timesteps: int = 10,
-    ) -> Tuple[int, np.ndarray]:
-        current_model = self.get_or_load_voxcpm()
-
-        text = (text_input or "").strip()
-        if len(text) == 0:
-            raise ValueError("Please input text to synthesize.")
-
-        control = (control_instruction or "").strip()
-        final_text = f"({control}){text}" if control else text
-
-        audio_path = reference_wav_path_input if reference_wav_path_input else None
-        prompt_text_clean = (prompt_text or "").strip() or None
-
-        if audio_path and prompt_text_clean:
-            logger.info(f"[Voice Cloning] prompt_wav + prompt_text + reference_wav")
-        elif audio_path:
-            logger.info(f"[Voice Control] reference_wav only")
-        else:
-            logger.info(f"[Voice Design] control: {control[:50] if control else 'None'}...")
-
-        logger.info(f"Generating audio for text: '{final_text[:80]}...'")
-        generate_kwargs = self._build_generate_kwargs(
-            final_text=final_text,
-            audio_path=audio_path,
-            prompt_text_clean=prompt_text_clean,
-            cfg_value_input=cfg_value_input,
-            do_normalize=do_normalize,
-            denoise=denoise,
-            inference_timesteps=inference_timesteps,
-        )
-        wav = current_model.generate(**generate_kwargs)
-        return (current_model.tts_model.sample_rate, wav)
+    return '<div class="tag-cloud">' + "".join(chips) + "</div>"
 
 
-# ---------- UI ----------
+class VoxCPMStudio:
+    def __init__(self, config: EngineConfig):
+        self.config = config
+        self.engine = VoxCPMEngine(config)
+        self._managed_trimmed_paths: set[str] = set()
 
-def create_demo_interface(demo: VoxCPMDemo):
-    gr.set_static_paths(paths=[Path.cwd().absolute() / "assets"])
+    @staticmethod
+    def _inspect_audio_duration(audio_path: Optional[str]) -> float:
+        if not audio_path:
+            return 0.0
+        return float(sf.info(audio_path).duration)
 
-    def _generate(
-        text: str,
-        control_instruction: str,
-        ref_wav: Optional[str],
-        use_prompt_text: bool,
-        prompt_text_value: str,
-        cfg_value: float,
-        do_normalize: bool,
-        denoise: bool,
-        dit_steps: int,
-    ):
-        actual_prompt_text = prompt_text_value.strip() if use_prompt_text else ""
-        actual_control = "" if use_prompt_text else control_instruction
-        sr, wav_np = demo.generate_tts_audio(
-            text_input=text,
-            control_instruction=actual_control,
-            reference_wav_path_input=ref_wav,
-            prompt_text=actual_prompt_text,
-            cfg_value_input=cfg_value,
-            do_normalize=do_normalize,
-            denoise=denoise,
-            inference_timesteps=int(dit_steps),
-        )
-        return (sr, wav_np)
-
-    def _on_toggle_instant(checked):
-        """Instant UI toggle — no ASR, no blocking."""
-        if checked:
+    def update_reference_trim(self, reference_audio: Optional[str]):
+        duration = self._inspect_audio_duration(reference_audio)
+        if duration <= 0:
             return (
-                gr.update(visible=True, value="", placeholder="Recognizing reference audio..."),
-                gr.update(visible=False),
+                gr.update(value=0.0),
+                gr.update(value=0.0),
+                gr.update(value="未检测到参考音频时长。", visible=True),
             )
         return (
-            gr.update(visible=False),
-            gr.update(visible=True, interactive=True),
+            gr.update(value=0.0),
+            gr.update(value=round(duration, 2)),
+            gr.update(
+                value=f"当前参考音频时长：{duration:.2f}s。生成和自动转写都会优先使用你设置的裁剪区间。",
+                visible=True,
+            ),
         )
 
-    def _run_asr_if_needed(checked, audio_path):
-        """Run ASR after the UI has updated. Only when toggled ON."""
-        if not checked or not audio_path:
-            return gr.update()
+    def apply_reference_trim(
+        self,
+        reference_audio: Optional[str],
+        trim_start: float,
+        trim_end: float,
+    ):
+        if not reference_audio:
+            raise gr.Error("请先上传参考音频，再应用裁剪。")
+
+        prepared_audio, temp_path = self._prepare_reference_audio(reference_audio, trim_start, trim_end)
+        used_duration = self._inspect_audio_duration(prepared_audio)
+        if temp_path:
+            if reference_audio in self._managed_trimmed_paths and os.path.exists(reference_audio):
+                try:
+                    os.unlink(reference_audio)
+                except OSError:
+                    pass
+                self._managed_trimmed_paths.discard(reference_audio)
+            self._managed_trimmed_paths.add(temp_path)
+        status = f"已应用裁剪，当前参考音频时长：{used_duration:.2f}s。后续转写和克隆都会使用这段最新音频。"
+        return (
+            gr.update(value=prepared_audio),
+            gr.update(value=0.0),
+            gr.update(value=round(used_duration, 2)),
+            gr.update(value=status, visible=True),
+        )
+
+    def _prepare_reference_audio(
+        self,
+        reference_audio: Optional[str],
+        trim_start: float,
+        trim_end: float,
+    ) -> tuple[Optional[str], Optional[str]]:
+        if not reference_audio:
+            return None, None
+
+        total_duration = self._inspect_audio_duration(reference_audio)
+        start = max(0.0, float(trim_start or 0.0))
+        end = float(trim_end or 0.0)
+        if end <= 0 or end > total_duration:
+            end = total_duration
+
+        if start >= end:
+            raise gr.Error("参考音频裁剪范围无效：开始时间必须小于结束时间。")
+
+        if start == 0.0 and abs(end - total_duration) < 1e-3:
+            return reference_audio, None
+
+        audio, sample_rate = sf.read(reference_audio, always_2d=True)
+        start_frame = int(start * sample_rate)
+        end_frame = int(end * sample_rate)
+        clipped = audio[start_frame:end_frame]
+        if clipped.size == 0:
+            raise gr.Error("裁剪后的参考音频为空，请重新调整开始和结束时间。")
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_file:
+            temp_path = tmp_file.name
+        sf.write(temp_path, clipped, sample_rate)
+        return temp_path, temp_path
+
+    @staticmethod
+    def _split_long_text(text: str, max_chars: int = 110) -> list[str]:
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        if not cleaned:
+            return []
+        sentences = [
+            chunk.strip()
+            for chunk in re.split(r"(?<=[。！？!?；;：:\n])\s*", cleaned)
+            if chunk.strip()
+        ]
+        if not sentences:
+            return [cleaned]
+
+        chunks: list[str] = []
+        current = ""
+        for sentence in sentences:
+            if len(sentence) > max_chars:
+                if current:
+                    chunks.append(current.strip())
+                    current = ""
+                for idx in range(0, len(sentence), max_chars):
+                    chunks.append(sentence[idx : idx + max_chars].strip())
+                continue
+
+            candidate = f"{current} {sentence}".strip() if current else sentence
+            if current and len(candidate) > max_chars:
+                chunks.append(current.strip())
+                current = sentence
+            else:
+                current = candidate
+
+        if current:
+            chunks.append(current.strip())
+        return chunks
+
+    def _generate_single(self, request: GenerationRequest) -> tuple[int, np.ndarray]:
+        return self.engine.generate(request)
+
+    def _generate_segmented(self, request: GenerationRequest) -> tuple[int, np.ndarray, int]:
+        segments = self._split_long_text(request.text)
+        if len(segments) <= 1:
+            sample_rate, wav = self._generate_single(request)
+            return sample_rate, wav, 1
+
+        rendered_segments: list[np.ndarray] = []
+        sample_rate: Optional[int] = None
+        pause = np.zeros(2400, dtype=np.float32)
+        anchor_reference_audio: Optional[str] = request.reference_audio
+        temp_anchor_path: Optional[str] = None
+
         try:
-            logger.info("Running ASR on reference audio...")
-            asr_text = demo.prompt_wav_recognition(audio_path)
-            logger.info(f"ASR result: {asr_text[:60]}...")
-            return gr.update(value=asr_text)
-        except Exception as e:
-            logger.warning(f"ASR recognition failed: {e}")
-            return gr.update(value="")
+            for index, segment in enumerate(segments):
+                segment_request = GenerationRequest(
+                    text=segment,
+                    control=request.control,
+                    prompt_audio=request.prompt_audio if index == 0 else None,
+                    reference_audio=anchor_reference_audio,
+                    prompt_text=request.prompt_text if index == 0 else None,
+                    cfg_value=request.cfg_value,
+                    inference_timesteps=request.inference_timesteps,
+                    normalize=request.normalize,
+                    denoise=request.denoise,
+                )
+                current_rate, current_wav = self._generate_single(segment_request)
+                if sample_rate is None:
+                    sample_rate = current_rate
 
-    with gr.Blocks() as interface:
-        gr.HTML(
-            '<div class="logo-container">'
-            '<img src="/gradio_api/file=assets/voxcpm_logo.png" alt="VoxCPM Logo">'
-            "</div>"
+                clip = np.asarray(current_wav, dtype=np.float32)
+                rendered_segments.append(clip)
+
+                # Use the first generated segment as a stable voice anchor for later segments,
+                # but keep later chunks on the reference-audio path so control text is not read aloud.
+                if index == 0:
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_file:
+                        temp_anchor_path = tmp_file.name
+                    sf.write(temp_anchor_path, clip, current_rate)
+                    anchor_reference_audio = temp_anchor_path
+
+            merged_parts: list[np.ndarray] = []
+            for index, clip in enumerate(rendered_segments):
+                if index:
+                    merged_parts.append(pause)
+                merged_parts.append(clip)
+            return sample_rate or 24000, np.concatenate(merged_parts), len(rendered_segments)
+        finally:
+            if temp_anchor_path and os.path.exists(temp_anchor_path):
+                try:
+                    os.unlink(temp_anchor_path)
+                except OSError:
+                    pass
+
+    def backend_summary(self) -> dict[str, str]:
+        info = self.engine.describe()
+        return {
+            "backend": info["backend"],
+            "device": info["device"],
+            "model": info["model_id"],
+            "acceleration": "MPS GPU" if info["device"] == "mps" else info["device"].upper(),
+        }
+
+    def apply_persona(self, preset_name: str):
+        preset = next((item for item in VOICE_PERSONA_PRESETS if item["name"] == preset_name), None)
+        if not preset:
+            return gr.update(), gr.update(), gr.update()
+        return preset["control"], preset["text"], "声音设计"
+
+    def mode_updates(self, mode: str):
+        is_design = mode == "声音设计"
+        is_ultimate = mode == "极致克隆"
+        show_reference_tools = not is_design
+        status = {
+            "声音设计": "无需参考音频，直接用控制指令描述音色。",
+            "可控克隆": "上传参考音频后，仍然可以继续用控制指令微调情绪、语速和说话方式。",
+            "极致克隆": "上传参考音频并填写逐字稿，同时仍支持控制指令做轻微风格微调。",
+        }[mode]
+        return (
+            gr.update(visible=show_reference_tools),
+            gr.update(visible=show_reference_tools),
+            gr.update(visible=show_reference_tools),
+            gr.update(visible=show_reference_tools),
+            gr.update(visible=show_reference_tools),
+            gr.update(visible=is_ultimate),
+            gr.update(visible=is_ultimate),
+            gr.update(interactive=True),
+            status,
         )
 
-        gr.Markdown(I18N("usage_instructions"))
+    def transcribe_reference(
+        self,
+        reference_audio: Optional[str],
+        trim_start: float,
+        trim_end: float,
+    ) -> str:
+        if not reference_audio:
+            raise gr.Error("请先上传参考音频，再执行自动转写。")
+        prepared_audio, temp_path = self._prepare_reference_audio(reference_audio, trim_start, trim_end)
+        try:
+            return self.engine.transcribe(prepared_audio)
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
-        with gr.Row():
-            with gr.Column():
-                reference_wav = gr.Audio(
-                    sources=["upload", "microphone"],
-                    type="filepath",
-                    label=I18N("reference_audio_label"),
-                )
-                show_prompt_text = gr.Checkbox(
-                    value=False,
-                    label=I18N("show_prompt_text_label"),
-                    info=I18N("show_prompt_text_info"),
-                    elem_classes=["switch-toggle"],
-                )
-                prompt_text = gr.Textbox(
-                    value="",
-                    label=I18N("prompt_text_label"),
-                    placeholder=I18N("prompt_text_placeholder"),
-                    lines=2,
-                    visible=False,
-                )
-                control_instruction = gr.Textbox(
-                    value="",
-                    label=I18N("control_label"),
-                    placeholder=I18N("control_placeholder"),
-                    lines=2,
-                )
-                text = gr.Textbox(
-                    value=DEFAULT_TARGET_TEXT,
-                    label=I18N("target_text_label"),
-                    lines=3,
-                )
+    def generate(
+        self,
+        mode: str,
+        text: str,
+        control: str,
+        reference_audio: Optional[str],
+        trim_start: float,
+        trim_end: float,
+        prompt_text: str,
+        cfg_value: float,
+        inference_timesteps: int,
+        normalize: bool,
+        denoise: bool,
+        split_long_text: bool,
+    ):
+        if mode != "声音设计" and not reference_audio:
+            raise gr.Error("当前模式需要先上传参考音频。")
+        if mode == "极致克隆" and not (prompt_text or "").strip():
+            raise gr.Error("极致克隆模式需要参考音频对应的文本。")
 
-                with gr.Accordion(I18N("advanced_settings_title"), open=False):
-                    DoDenoisePromptAudio = gr.Checkbox(
-                        value=False,
-                        label=I18N("ref_denoise_label"),
-                        elem_classes=["switch-toggle"],
-                        info=I18N("ref_denoise_info"),
-                    )
-                    DoNormalizeText = gr.Checkbox(
-                        value=False,
-                        label=I18N("normalize_label"),
-                        elem_classes=["switch-toggle"],
-                        info=I18N("normalize_info"),
-                    )
-                    cfg_value = gr.Slider(
-                        minimum=1.0,
-                        maximum=3.0,
-                        value=2.0,
-                        step=0.1,
-                        label=I18N("cfg_label"),
-                        info=I18N("cfg_info"),
-                    )
-                    dit_steps = gr.Slider(
-                        minimum=1,
-                        maximum=50,
-                        value=10,
-                        step=1,
-                        label=I18N("dit_steps_label"),
-                        info=I18N("dit_steps_info"),
-                    )
-
-                run_btn = gr.Button(I18N("generate_btn"), variant="primary", size="lg")
-
-            with gr.Column():
-                audio_output = gr.Audio(label=I18N("generated_audio_label"))
-                gr.Markdown(I18N("examples_footer"))
-
-        show_prompt_text.change(
-            fn=_on_toggle_instant,
-            inputs=[show_prompt_text],
-            outputs=[prompt_text, control_instruction],
-        ).then(
-            fn=_run_asr_if_needed,
-            inputs=[show_prompt_text, reference_wav],
-            outputs=[prompt_text],
+        prepared_reference_audio, temp_reference_path = self._prepare_reference_audio(
+            reference_audio, trim_start, trim_end
         )
 
-        run_btn.click(
-            fn=_generate,
-            inputs=[
-                text,
-                control_instruction,
-                reference_wav,
-                show_prompt_text,
-                prompt_text,
-                cfg_value,
-                DoNormalizeText,
-                DoDenoisePromptAudio,
-                dit_steps,
-            ],
-            outputs=[audio_output],
-            show_progress=True,
-            api_name="generate",
-        )
+        try:
+            request = GenerationRequest(
+                text=text,
+                control=control,
+                prompt_audio=prepared_reference_audio if mode == "极致克隆" else None,
+                reference_audio=prepared_reference_audio if mode != "声音设计" else None,
+                prompt_text=prompt_text if mode == "极致克隆" else None,
+                cfg_value=float(cfg_value),
+                inference_timesteps=int(inference_timesteps),
+                normalize=bool(normalize),
+                denoise=bool(denoise),
+            )
+            started = time.perf_counter()
+            segment_count = 1
+            if split_long_text:
+                sample_rate, wav, segment_count = self._generate_segmented(request)
+            else:
+                sample_rate, wav = self.engine.generate(request)
+            profile = self.engine.last_profile()
+            wall_seconds = time.perf_counter() - started
+            status = (
+                f"已完成 | mode={request.mode} | backend={self.engine.backend.kind} | "
+                f"device={self.engine.describe()['device']} | sample_rate={sample_rate} | "
+                f"耗时={wall_seconds:.1f}s"
+            )
+            if prepared_reference_audio and mode != "声音设计":
+                used_duration = self._inspect_audio_duration(prepared_reference_audio)
+                status += f" | 参考片段={used_duration:.1f}s"
+            if split_long_text:
+                status += f" | 分段={segment_count}"
+            if profile.get("cold_start"):
+                status += f" | 首次加载={float(profile.get('load_seconds', 0.0)):.1f}s"
+            return status, (sample_rate, wav)
+        finally:
+            if temp_reference_path and os.path.exists(temp_reference_path):
+                try:
+                    os.unlink(temp_reference_path)
+                except OSError:
+                    pass
 
-    return interface
 
-def run_demo(
-    server_name: str = "0.0.0.0",
-    server_port: int = 8808,
-    show_error: bool = True,
-    model_id: str = "openbmb/VoxCPM2",
-):
-    demo = VoxCPMDemo(model_id=model_id)
-    interface = create_demo_interface(demo)
-    interface.queue(max_size=10, default_concurrency_limit=1).launch(
-        server_name=server_name,
-        server_port=server_port,
-        show_error=show_error,
-        i18n=I18N,
-        theme=_APP_THEME,
-        css=_CUSTOM_CSS,
+def build_app(studio: VoxCPMStudio):
+    gr.set_static_paths(paths=[Path.cwd().absolute() / "assets"])
+    backend = studio.backend_summary()
+
+    with gr.Blocks(fill_width=True, title=APP_TITLE, head=APP_HEAD) as demo:
+        with gr.Column(elem_classes=["app-shell"]):
+            gr.HTML(
+                f"""
+                <section class="hero">
+                  <h1>{APP_TITLE}</h1>
+                  <div class="status-bar">
+                    <div class="status-card"><div class="status-label">Backend</div><div class="status-value">{backend["backend"]}</div></div>
+                    <div class="status-card"><div class="status-label">Device</div><div class="status-value">{backend["device"]}</div></div>
+                    <div class="status-card"><div class="status-label">Acceleration</div><div class="status-value">{backend["acceleration"]}</div></div>
+                  </div>
+                </section>
+                """
+            )
+
+            with gr.Row():
+                with gr.Column(scale=7, elem_classes=["panel"]):
+                    gr.Markdown('<div class="panel-title">创作面板</div>')
+                    mode_hint = gr.Markdown(
+                        '<div class="mode-hint">无需参考音频，直接用控制指令描述音色。</div>'
+                    )
+
+                    mode = gr.Radio(
+                        choices=["声音设计", "可控克隆", "极致克隆"],
+                        value="声音设计",
+                        label="生成模式",
+                    )
+
+                    with gr.Row():
+                        persona = gr.Dropdown(
+                            choices=[item["name"] for item in VOICE_PERSONA_PRESETS],
+                            label="预设人设",
+                            value=VOICE_PERSONA_PRESETS[0]["name"],
+                            scale=4,
+                        )
+                        persona_apply = gr.Button("套用人设", variant="secondary", scale=1)
+
+                    reference_audio = gr.Audio(
+                        sources=["upload", "microphone"],
+                        type="filepath",
+                        label="参考音频",
+                        visible=False,
+                    )
+                    with gr.Row():
+                        trim_start = gr.Number(
+                            label="裁剪开始时间（秒）", value=0.0, minimum=0.0, precision=2, visible=False
+                        )
+                        trim_end = gr.Number(
+                            label="裁剪结束时间（秒，0=到末尾）", value=0.0, minimum=0.0, precision=2, visible=False
+                        )
+                    trim_hint = gr.Markdown(
+                        '<div class="mode-hint">上传后可手动填写开始和结束时间，生成与自动转写都会使用裁剪后的参考音频。</div>',
+                        visible=False,
+                    )
+                    prompt_text = gr.Textbox(
+                        label="参考音频逐字稿",
+                        lines=3,
+                        placeholder="极致克隆模式下填写参考音频内容，可点击自动转写后再手动修正。",
+                        visible=False,
+                    )
+
+                    with gr.Row():
+                        apply_trim_btn = gr.Button("✂ 裁剪", variant="secondary", visible=False)
+                        transcribe_btn = gr.Button("自动转写参考音频", variant="secondary", visible=False)
+                        generate_btn = gr.Button("开始生成", variant="primary", elem_id="generate-btn")
+
+                    control = gr.Textbox(
+                        label="控制指令 / 音色描述",
+                        lines=3,
+                        value=VOICE_PERSONA_PRESETS[0]["control"],
+                        placeholder="例如：成熟女声，冷静、贴耳、语速偏慢，结尾带一点气声。",
+                        elem_id="control-textbox",
+                    )
+                    text = gr.Textbox(
+                        label="目标文本",
+                        lines=7,
+                        value=VOICE_PERSONA_PRESETS[0]["text"],
+                        placeholder="把标签插入到光标所在位置，而不是强制追加到末尾。",
+                        elem_id="target-textbox",
+                    )
+
+                    gr.Markdown(
+                        '<div class="panel-title" style="margin-top:10px;">声音标签</div>'
+                    )
+                    gr.Markdown(
+                        '<div class="mode-hint">点击任意标签，会直接插入到当前聚焦的输入框光标位置；如果当前没有聚焦输入框，就默认插入到目标文本。</div>'
+                    )
+                    gr.HTML(render_tag_cloud())
+
+                    gr.Markdown(COOKBOOK_GUIDE_HTML)
+
+                    with gr.Accordion("高级设置", open=False):
+                        cfg_value = gr.Slider(
+                            minimum=0.8,
+                            maximum=4.0,
+                            value=2.0,
+                            step=0.1,
+                            label="CFG",
+                            info="MPS 默认建议 1.6 - 2.4，过高会更慢也更容易不稳定。",
+                        )
+                        inference_timesteps = gr.Slider(
+                            minimum=1,
+                            maximum=24,
+                            value=10,
+                            step=1,
+                            label="推理步数",
+                            info="Apple Silicon 上通常先从 8 - 10 开始，通常是速度和质量的更佳平衡。",
+                        )
+                        with gr.Row():
+                            normalize = gr.Checkbox(label="文本规范化", value=False)
+                            denoise = gr.Checkbox(label="参考音频降噪", value=False)
+                            split_long_text = gr.Checkbox(
+                                label="长文本自动切分后合并",
+                                value=False,
+                                info="开启后会按句子自动拆段生成，再顺序拼接，适合较长正文。",
+                            )
+
+                with gr.Column(scale=5, elem_classes=["panel"]):
+                    gr.Markdown('<div class="panel-title">结果与建议</div>')
+                    status = gr.Textbox(label="状态", value="等待生成", interactive=False)
+                    audio_output = gr.Audio(label="生成结果")
+                    gr.Markdown(
+                        """
+                        <div class="tips">
+                        当前默认策略是先把 <code>PyTorch + MPS</code> 跑稳：
+                        <br>1. 声音设计：不传参考音频，只写正文和控制指令。
+                        <br>2. 可控克隆：上传参考音频后，控制指令仍然生效。
+                        <br>3. 极致克隆：上传参考音频 + 逐字稿，同时仍可用控制指令做轻微微调。
+                        <br>4. 方言场景优先改写正文，再在控制指令里简短写方言名。
+                        <br>5. 如果你只是想追求更高吞吐，先把推理步数压到 6 - 8。
+                        <br>6. 第一次生成通常最慢，因为会做模型首轮加载；第二次开始更接近真实速度。
+                        <br>7. 参考音频降噪走的是更重的 CPU 链路，不勾选时现在不会提前加载它。
+                        <br>8. 长文本如果不稳定，可以开启“长文本自动切分后合并”。
+                        </div>
+                        """
+                    )
+
+            persona_apply.click(
+                fn=studio.apply_persona,
+                inputs=[persona],
+                outputs=[control, text, mode],
+            )
+
+            mode.change(
+                fn=studio.mode_updates,
+                inputs=[mode],
+                outputs=[
+                    reference_audio,
+                    trim_start,
+                    trim_end,
+                    trim_hint,
+                    apply_trim_btn,
+                    prompt_text,
+                    transcribe_btn,
+                    control,
+                    mode_hint,
+                ],
+            )
+
+            reference_audio.change(
+                fn=studio.update_reference_trim,
+                inputs=[reference_audio],
+                outputs=[trim_start, trim_end, trim_hint],
+            )
+
+            apply_trim_btn.click(
+                fn=studio.apply_reference_trim,
+                inputs=[reference_audio, trim_start, trim_end],
+                outputs=[reference_audio, trim_start, trim_end, trim_hint],
+            )
+
+            transcribe_btn.click(
+                fn=studio.transcribe_reference,
+                inputs=[reference_audio, trim_start, trim_end],
+                outputs=[prompt_text],
+            )
+
+            generate_btn.click(
+                fn=studio.generate,
+                inputs=[
+                    mode,
+                    text,
+                    control,
+                    reference_audio,
+                    trim_start,
+                    trim_end,
+                    prompt_text,
+                    cfg_value,
+                    inference_timesteps,
+                    normalize,
+                    denoise,
+                    split_long_text,
+                ],
+                outputs=[status, audio_output],
+                show_progress=True,
+            )
+
+    return demo
+
+
+def main():
+    default_device = "mps" if _is_apple_silicon() else "auto"
+
+    parser = argparse.ArgumentParser(description=f"{APP_TITLE} WebUI")
+    parser.add_argument("--model-id", type=str, default=_default_model_id())
+    parser.add_argument("--modelscope-model-id", type=str, default=DEFAULT_MODELSCOPE_MODEL_ID)
+    parser.add_argument("--device", type=str, default=default_device)
+    parser.add_argument("--port", type=int, default=8808)
+    parser.add_argument("--server-name", type=str, default="0.0.0.0")
+    parser.add_argument("--cache-dir", type=str, default=None)
+    parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--no-denoiser", action="store_true")
+    parser.add_argument("--no-optimize", action="store_true")
+    args = parser.parse_args()
+
+    config = EngineConfig(
+        model_id=args.model_id,
+        modelscope_model_id=args.modelscope_model_id,
+        device=args.device,
+        enable_denoiser=not args.no_denoiser,
+        optimize=not args.no_optimize,
+        cache_dir=args.cache_dir,
+        local_files_only=args.local_files_only,
+    )
+    studio = VoxCPMStudio(config)
+    demo = build_app(studio)
+    demo.queue(max_size=12, default_concurrency_limit=1).launch(
+        server_name=args.server_name,
+        server_port=args.port,
+        show_error=True,
+        theme=APP_THEME,
+        css=APP_CSS,
     )
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--model-id", type=str, default="openbmb/VoxCPM2",
-        help="Local path or HuggingFace repo ID (default: openbmb/VoxCPM2)",
-    )
-    parser.add_argument("--port", type=int, default=8808, help="Server port")
-    args = parser.parse_args()
-    run_demo(model_id=args.model_id, server_port=args.port)
+    main()
