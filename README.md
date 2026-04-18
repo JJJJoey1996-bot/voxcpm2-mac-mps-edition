@@ -1,98 +1,71 @@
-<h2 align="center">VoxCPM2: Tokenizer-Free TTS for Multilingual Speech Generation, Creative Voice Design, and True-to-Life Cloning</h2>
+<h1 align="center">VoxCPM2 Mac MPS Edition</h1>
 
 <p align="center">
-  <b>English</b> | <a href="./README_zh.md">中文</a>
+  面向 Apple Silicon 的 VoxCPM2 本地适配版：针对 Mac 做了启动优化、补充了 WebUI，并提供一键启动包。
 </p>
 
 <p align="center">
-  <a href="https://github.com/OpenBMB/VoxCPM/"><img src="https://img.shields.io/badge/Project%20Page-GitHub-blue" alt="Project Page"></a>
-  <a href="https://huggingface.co/spaces/OpenBMB/VoxCPM-Demo"><img src="https://img.shields.io/badge/Live%20Playground-Demo-orange" alt="Live Playground"></a>
-  <a href="https://voxcpm.readthedocs.io/en/latest/"><img src="https://img.shields.io/badge/Docs-ReadTheDocs-8CA1AF" alt="Documentation"></a>
-  <a href="https://huggingface.co/openbmb/VoxCPM2"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-VoxCPM2-yellow" alt="Hugging Face"></a>
-  <a href="https://modelscope.cn/models/OpenBMB/VoxCPM2"><img src="https://img.shields.io/badge/ModelScope-VoxCPM2-purple" alt="ModelScope"></a>
-  <a href="https://openbmb.github.io/voxcpm2-demopage/"><img src="https://img.shields.io/badge/DemoPage-Audio Samples-red"></a>
-  
+  <a href="https://github.com/OpenBMB/VoxCPM/"><img src="https://img.shields.io/badge/Base%20Project-OpenBMB%2FVoxCPM-blue" alt="Base Project"></a>
+  <a href="https://huggingface.co/openbmb/VoxCPM2"><img src="https://img.shields.io/badge/Hugging%20Face-openbmb%2FVoxCPM2-yellow" alt="Hugging Face"></a>
+  <a href="https://modelscope.cn/models/OpenBMB/VoxCPM2"><img src="https://img.shields.io/badge/ModelScope-OpenBMB%2FVoxCPM2-6246ea" alt="ModelScope"></a>
+  <a href="./README_MAC.md"><img src="https://img.shields.io/badge/Mac%20Guide-README__MAC-green" alt="Mac Guide"></a>
 </p>
 
-<div align="center">
-  <img src="assets/voxcpm_logo.png" alt="VoxCPM Logo" width="35%">
-  <br><br>
-  <a href="https://trendshift.io/repositories/17704" target="_blank"><img src="https://trendshift.io/api/badge/repositories/17704" alt="OpenBMB%2FVoxCPM | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</div>
+## 项目说明
 
-<br>
+本项目基于 [OpenBMB/VoxCPM](https://github.com/OpenBMB/VoxCPM/) 创建，针对 **Mac Apple Silicon + PyTorch MPS** 做了本地使用优化，目标是尽量做到开箱即用。
 
-<p align="center">
-  👋 Join our community for discussion and support!
-  <br>
-  <a href="./assets/feishu-group.png" style="display:inline-block;vertical-align:middle; margin-left: 10px;">
-    <img src="./assets/feishu-logo.png" width="16" height="16" style="vertical-align:middle;"> Feishu
-  </a>
-  &nbsp;|&nbsp;
-  <a href="https://discord.gg/KZUx7tVNwz" style="display:inline-block;vertical-align:middle;">
-    <img src="./assets/discord-logo.png" width="16" height="16" style="vertical-align:middle;"> Discord
-  </a>
-</p>
+这份适配版主要做了这些事情：
 
-VoxCPM is a **tokenizer-free** Text-to-Speech system that directly generates continuous speech representations via an end-to-end **diffusion autoregressive architecture**, bypassing discrete tokenization to achieve highly natural and expressive synthesis.
+- 针对 Mac 启动链路做了整理，项目改名、搬家、换目录后也能尽量自动自愈
+- 提供面向本地使用的 WebUI，方便直接体验声音设计、可控克隆和极致克隆
+- 提供一键启动包，首次运行自动检查环境、安装依赖、下载模型
+- 提供 Hugging Face / ModelScope 双源下载支持，兼顾不同网络环境
+- 默认优先走 `PyTorch + MPS`，便于在 Apple Silicon 上启用 GPU 加速
 
-**VoxCPM2** is the latest major release — a **2B** parameter model trained on **over 2 million hours** of multilingual speech data, now supporting **30 languages**, **Voice Design**, **Controllable Voice Cloning**, and **48kHz** studio-quality audio output. Built on a [MiniCPM-4](https://github.com/OpenBMB/MiniCPM) backbone.
+## WebUI 预览
 
-### ✨ Highlights
+![VoxCPM2 Mac MPS WebUI](./assets/mac-webui-preview.png)
 
-- 🌍 **30-Language Multilingual** — Input text in any of the 30 supported languages and synthesize directly, no language tag needed
-- 🎨 **Voice Design** — Create a brand-new voice from a natural-language description alone (gender, age, tone, emotion, pace …), no reference audio required
-- 🎛️ **Controllable Cloning** — Clone any voice from a short reference clip, with optional style guidance to steer emotion, pace, and expression while preserving the original timbre
-- 🎙️ **Ultimate Cloning** — Reproduce every vocal nuance: provide both reference audio and its transcript, and the model continues seamlessly from the reference, faithfully preserving every vocal detail — timbre, rhythm, emotion, and style (same as VoxCPM1.5)
-- 🔊 **48kHz High-Quality Audio** — Accepts 16kHz reference audio and directly outputs 48kHz studio-quality audio via AudioVAE V2's asymmetric encode/decode design, with built-in super-resolution — no external upsampler needed
-- 🧠 **Context-Aware Synthesis** — Automatically infers appropriate prosody and expressiveness from text content
-- ⚡ **Real-Time Streaming** — RTF as low as ~0.3 on NVIDIA RTX 4090, and ~0.13  accelerated by [Nano-VLLM](https://github.com/a710128/nanovllm-voxcpm)
-- 📜 **Fully Open-Source & Commercial-Ready** — Weights and code released under the [Apache-2.0](LICENSE) license, free for commercial use
+## 快速启动
 
+推荐直接双击：
 
-<summary><b>🌍 Supported Languages (30)</b></summary>
-<br>
-Arabic, Burmese, Chinese, Danish, Dutch, English, Finnish, French, German, Greek, Hebrew, Hindi, Indonesian, Italian, Japanese, Khmer, Korean, Lao, Malay, Norwegian, Polish, Portuguese, Russian, Spanish, Swahili, Swedish, Tagalog, Thai, Turkish, Vietnamese
-
-Chinese Dialect: 四川话, 粤语, 吴语, 东北话, 河南话, 陕西话, 山东话, 天津话, 闽南话
-
-
-### News
-
-* **[2026.04]** 🔥 We release **VoxCPM2** — 2B, 30 languages, Voice Design & Controllable Voice Cloning, 48kHz audio output! [Weights](https://huggingface.co/openbmb/VoxCPM2) | [Docs](https://voxcpm.readthedocs.io/en/latest/) | [Playground](https://huggingface.co/spaces/OpenBMB/VoxCPM-Demo)
-* **[2025.12]** 🎉 Open-source **VoxCPM1.5** [weights](https://huggingface.co/openbmb/VoxCPM1.5) with SFT & LoRA fine-tuning. (**🏆 #1 GitHub Trending**)
-* **[2025.09]** 🔥 Release VoxCPM [Technical Report](https://arxiv.org/abs/2509.24650).
-* **[2025.09]** 🎉 Open-source **VoxCPM-0.5B** [weights](https://huggingface.co/openbmb/VoxCPM-0.5B) (**🏆 #1 HuggingFace Trending**)
-
----
-
-## Contents
-
-- [Quick Start](#-quick-start)
-  - [Installation](#installation)
-  - [Python API](#python-api)
-  - [CLI Usage](#cli-usage)
-  - [Web Demo](#web-demo)
-  - [Production Deployment](#-production-deployment-nano-vllm)
-- [Models & Versions](#-models--versions)
-- [Performance](#-performance)
-- [Fine-tuning](#%EF%B8%8F-fine-tuning)
-- [Documentation](#-documentation)
-- [Ecosystem & Community](#-ecosystem--community)
-- [Risks and Limitations](#%EF%B8%8F-risks-and-limitations)
-- [Citation](#-citation)
-
----
-
-## 🚀 Quick Start
-
-### Installation
-
-```sh
-pip install voxcpm
+```bash
+./启动VoxCPM2_MacMPS版.command
 ```
 
-> **Requirements:** Python ≥ 3.10 (<3.13), PyTorch ≥ 2.5.0, CUDA ≥ 12.0. See [Quick Start Docs](https://voxcpm.readthedocs.io/en/latest/quickstart.html) for details.
+如果你更习惯终端，也可以运行：
+
+```bash
+./scripts/run_webui_mac.sh
+```
+
+启动逻辑说明：
+
+- 首次启动会自动创建或修复 `.venv`，并安装运行依赖
+- 如果本地没有模型，会自动下载到 `./models/VoxCPM2`
+- 首次下载模型体积较大，耗时会明显更久，属于正常现象
+- 模型下载支持双源：
+  - Hugging Face: `openbmb/VoxCPM2`
+  - ModelScope: `OpenBMB/VoxCPM2`
+- 启动完成后默认访问地址是 `http://127.0.0.1:8808`
+
+## 适配重点
+
+- 适配 Apple Silicon 的 `MPS` 推理路径
+- 新增 Mac 友好的启动脚本与环境自举逻辑
+- 新增 WebUI 界面和一键启动入口
+- 仓库默认不包含模型权重，上传 GitHub 时不会把模型一起提交
+
+## 致谢与来源
+
+- 上游项目： [OpenBMB/VoxCPM](https://github.com/OpenBMB/VoxCPM/)
+- 本仓库是基于上游项目的 Mac 本地适配与易用性增强版本，不替代官方原始仓库与官方文档
+
+---
+
+## 原始能力与更多用法
 
 ### Python API
 
